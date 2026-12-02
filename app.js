@@ -56,7 +56,7 @@ function mergeDoc(r) {
 function dk() { return S.set.theme ? S.set.theme === 'dark' : matchMedia('(prefers-color-scheme:dark)').matches }
 function themeApply() { const r = document.documentElement; S.set.theme ? r.setAttribute('data-theme', S.set.theme) : r.removeAttribute('data-theme'); $('#tb').textContent = dk() ? '☀️' : '🌙' }
 function tgl() { S.set.theme = dk() ? 'light' : 'dark'; save(); head() }
-function head() { themeApply(); $('#h1').textContent = APP_ICON + ' ' + (S.set.title || APP_TITLE); $('#h2').textContent = ml(mo) }
+function head() { themeApply(); $('#h1').textContent = APP_ICON + ' ' + (S.set.title || APP_TITLE); $('#h2').textContent = tab === 'dash' ? 'اعرف فلوسك بتروح فين' : ml(mo) }
 function nav() {
   const t = [['dash', '🏠', 'الرئيسية'], ['add', '➕', 'إضافة'], ['list', '🧾', 'المصروفات'], ['bud', '🎯', 'الميزانية'], ['set', '⚙️', 'الإعدادات']];
   $('#nav').innerHTML = t.map(x => `<button class="${tab === x[0] ? 'on' : ''}" onclick="go('${x[0]}')"><i>${x[1]}</i>${x[2]}</button>`).join('');
@@ -194,8 +194,9 @@ let AUTH = null, REMOTE_TS = 0, SYNC_MSG = '', PUSH_T = null, PUSHING = false, D
 const jget = (k, d) => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d } catch (e) { return d } };
 const jset = (k, v) => { try { v === null ? localStorage.removeItem(k) : localStorage.setItem(k, JSON.stringify(v)) } catch (e) { } };
 
-function api(path, opt) {
+async function api(path, opt) {
   opt = opt || {};
+  if (AUTH && AUTH.exp && AUTH.exp < Date.now() && String(path).indexOf('/auth/') !== 0) { try { await authRefresh() } catch (e) { } }
   const h = { apikey: SB_KEY, 'Content-Type': 'application/json', ...(opt.headers || {}) };
   if (AUTH && AUTH.access_token) h.Authorization = 'Bearer ' + AUTH.access_token;
   return fetch(SB_URL + path, { ...opt, headers: h });
@@ -210,12 +211,12 @@ async function authRefresh() {
     const r = await api('/auth/v1/token?grant_type=refresh_token', { method: 'POST', body: JSON.stringify({ refresh_token: AUTH.refresh_token }) });
     if (!r.ok) return false;
     setAuth(await r.json(), AUTH.email); return true;
-  } catch (e) { return false }
+  } catch (e) { return 'net' }
 }
 async function authReady() {
   AUTH = jget(LS_AUTH, null);
   if (!AUTH) return false;
-  if (!AUTH.exp || AUTH.exp < Date.now()) { if (!(await authRefresh())) { AUTH = null; jset(LS_AUTH, null); return false } }
+  if (!AUTH.exp || AUTH.exp < Date.now()) { const rr = await authRefresh(); if (rr !== 'net' && !rr) { AUTH = null; jset(LS_AUTH, null); return false } }
   return true;
 }
 async function signIn(email, pw) {
@@ -234,12 +235,14 @@ async function signUp(email, pw) {
 function signOut() { AUTH = null; jset(LS_AUTH, null); try { sessionStorage.removeItem('in') } catch (e) { } location.reload() }
 async function checkAccess() {
   if (!CLOUD || !AUTH) return true;
+  const cached = jget('acc_' + APP_ID, '') === AUTH.email;
   try {
     const r = await api('/rest/v1/app_access?select=role&app=eq.' + encodeURIComponent(APP_ID) + '&email=eq.' + encodeURIComponent(AUTH.email));
-    if (!r.ok) { NEEDS_ACCESS = true; return false }
+    if (!r.ok) { NEEDS_ACCESS = !(cached && r.status !== 403 && r.status !== 404); return !NEEDS_ACCESS }
     const a = await r.json();
     NEEDS_ACCESS = !(a && a.length);
-  } catch (e) { NEEDS_ACCESS = true; return false }
+    if (!NEEDS_ACCESS) jset('acc_' + APP_ID, AUTH.email);
+  } catch (e) { NEEDS_ACCESS = !cached; return !NEEDS_ACCESS }
   return !NEEDS_ACCESS;
 }
 async function pullDoc() {
@@ -258,14 +261,14 @@ async function pushDoc(retry) {
   PUSHING = true; DIRTY = false;
   try {
     try { const rd = await pullDoc(); if (rd) mergeDoc(rd) } catch (e) { }
-    try { localStorage.setItem(LS_DOC, JSON.stringify(S)) } catch (e) { }
+    persist();
     const r = await api('/rest/v1/app_doc?on_conflict=app', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates,return=minimal' }, body: JSON.stringify([{ app: APP_ID, doc: S, updated_at: new Date().toISOString() }]) });
     if (r.ok) { SYNC_MSG = 'ok'; REMOTE_TS = Date.now(); snapshotDaily() }
     else { DIRTY = true; SYNC_MSG = (r.status === 401 || r.status === 403) ? 'auth' : 'err' }
   } catch (e) { DIRTY = true; SYNC_MSG = 'off' }
   PUSHING = false;
   syncBadge();
-  if (DIRTY && retry) setTimeout(() => pushDoc(true), 3000);
+  if (DIRTY && retry) setTimeout(() => pushDoc(true), SYNC_MSG === 'off' ? 30000 : 3000);
 }
 async function snapshotDaily() {
   const last = jget(LS_SNAP, 0);
@@ -294,23 +297,33 @@ function noAccess() {
 async function refreshFromCloud() {
   if (!CLOUD || !AUTH || DIRTY || PUSHING) return;
   const d = await pullDoc();
-  if (d) { const before = JSON.stringify(S); mergeDoc(d); if (JSON.stringify(S) !== before) { try { localStorage.setItem(LS_DOC, JSON.stringify(S)) } catch (e) { } try { render() } catch (e) { } } }
+  if (d) { const before = JSON.stringify(S); mergeDoc(d); if (JSON.stringify(S) !== before) { persist(); try { render() } catch (e) { } } }
 }
 
 
 
-function openDB() { return Promise.resolve() }
-async function load() {
-  const local = jget(LS_DOC, null);
-  S = local && local.tx ? local : JSON.parse(JSON.stringify(SEED));
+const IDB = { db: null };
+function openDB() { return new Promise(res => { try { const q = indexedDB.open('home_' + APP_ID, 1); q.onupgradeneeded = () => q.result.createObjectStore('kv'); q.onsuccess = () => { IDB.db = q.result; res() }; q.onerror = () => res(); q.onblocked = () => res() } catch (e) { res() } }) }
+const idbGet = k => new Promise(res => { if (!IDB.db) return res(null); try { const r = IDB.db.transaction('kv').objectStore('kv').get(k); r.onsuccess = () => res(r.result || null); r.onerror = () => res(null) } catch (e) { res(null) } });
+const idbPut = (k, v) => new Promise(res => { if (!IDB.db) return res(false); try { const t = IDB.db.transaction('kv', 'readwrite'); t.objectStore('kv').put(JSON.parse(JSON.stringify(v)), k); t.oncomplete = () => res(true); t.onerror = () => res(false); t.onabort = () => res(false) } catch (e) { res(false) } });
+const stamp = d => d && d.tx ? Math.max(d.ts || 0, ...d.tx.map(t => +t.u || 0)) : -1;
+function persist() { try { localStorage.setItem(LS_DOC, JSON.stringify(S)) } catch (e) { } idbPut('doc', S) }
+async function loadLocal() {
+  const li = await idbGet('doc'), lo = jget(LS_DOC, null);
+  let local = null;
+  if (li && li.tx && lo && lo.tx) local = stamp(lo) > stamp(li) ? lo : li; else local = (li && li.tx) ? li : ((lo && lo.tx) ? lo : null);
+  S = local || JSON.parse(JSON.stringify(SEED));
   if (!S.set) S.set = {}; if (!S.sal) S.sal = {}; if (!S.del) S.del = []; if (!S.cats) S.cats = JSON.parse(JSON.stringify(SEED.cats));
-  if (CLOUD && AUTH) {
-    const ok = await checkAccess();
-    if (ok) { const d = await pullDoc(); if (d && d.tx) mergeDoc(d); else setTimeout(() => pushDoc(true), 1500) }
-  }
+  persist();
 }
+async function syncCloud() {
+  if (!CLOUD || !AUTH) return;
+  const ok = await checkAccess();
+  if (ok) { const d = await pullDoc(); if (d && d.tx) { const before = JSON.stringify(S); mergeDoc(d); persist(); if (JSON.stringify(S) !== before) { try { render() } catch (e) { } } if (DIRTY) pushDoc(true) } else if (REMOTE_TS === 0 || DIRTY) setTimeout(() => pushDoc(true), 1500) }
+}
+async function load() { await loadLocal(); await syncCloud() }
 function save() {
-  try { localStorage.setItem(LS_DOC, JSON.stringify(S)) } catch (e) { }
+  persist();
   if (!CLOUD || !AUTH) return;
   DIRTY = true; clearTimeout(PUSH_T); PUSH_T = setTimeout(() => pushDoc(true), 700);
 }
@@ -319,7 +332,7 @@ function lg() {
   const up = MODE === 'up';
   $('#ov').innerHTML = `<div class="lg"><div class="card"><div style="font-size:56px">${APP_ICON}</div>
   <h2 style="color:var(--bl2)">${esc(APP_TITLE)}</h2>
-  <p style="color:var(--mut);margin:0 0 12px;font-size:15px">${up ? 'أنشئ حسابك، ثم فعّله من لوحة الإدارة' : 'سجّل الدخول عشان تفتح ميزانيتك من أي جهاز'}</p>
+  <p style="color:var(--mut);margin:0 0 12px;font-size:15px">${up ? 'أنشئ حسابك، ثم فعّله من لوحة الإدارة' : 'اعرف فلوسك بتروح فين'}</p>
   <input id="u" type="email" inputmode="email" placeholder="البريد الإلكتروني" autocomplete="username">
   <input id="p" type="password" placeholder="كلمة المرور" autocomplete="current-password">
   <div id="er" style="color:var(--rd);margin-bottom:8px;min-height:20px;font-size:14px"></div>
@@ -356,11 +369,26 @@ function cloudCard() {
 
 (async () => {
   await openDB();
-  if (CLOUD) { const ok = await authReady(); if (!ok) { syncBadge(); lg(); return } }
-  await load();
-  if (CLOUD && NEEDS_ACCESS) { noAccess(); return }
+  try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist() } catch (e) { }
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => { });
+  if (CLOUD) {
+    AUTH = jget(LS_AUTH, null);
+    if (!AUTH) { lg(); return }
+  }
+  await loadLocal();
   render();
   syncBadge();
+  window.addEventListener('online', () => { SYNC_MSG = ''; syncBadge(); if (CLOUD && AUTH) { syncCloud().then(() => pushDoc(true)) } });
+  window.addEventListener('offline', () => { SYNC_MSG = 'off'; syncBadge() });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refreshFromCloud() });
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => { });
+  setInterval(() => { if (DIRTY && navigator.onLine && CLOUD && AUTH) pushDoc(true) }, 60000);
+  if (CLOUD && AUTH) {
+    (async () => {
+      const ok = await authReady();
+      if (!ok) { AUTH = null; document.getElementById('ov').innerHTML = ''; lg(); return }
+      await syncCloud();
+      if (NEEDS_ACCESS) { noAccess(); return }
+      syncBadge();
+    })();
+  }
 })();

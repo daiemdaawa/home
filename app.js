@@ -129,15 +129,47 @@ let ecat = '';
 function saveEdit(id) { const t = S.tx.find(x => x.id === id), a = num($('#ea').value); if (!t || !a) { toast('اكتب المبلغ'); return } t.amt = a; t.cat = ecat; t.note = $('#en').value.trim(); t.date = $('#ed').value || t.date; t.m = t.date.slice(0, 7); t.u = Date.now(); save(); closeSheet(); render(); toast('تم التعديل') }
 function vBud() {
   const s = stats(mo), tb = S.cats.reduce((t, c) => t + (+c.b || 0), 0), free = s.sal - tb;
-  const rows = S.cats.map(c => `<div class="bi"><div class="ci" style="background:${c.c}22">${c.i}</div><b>${esc(c.n)}</b><input type="number" inputmode="decimal" placeholder="0" value="${c.b || ''}" onchange="setB('${c.id}',this.value)"></div>`).join('');
+  const rows = S.cats.map(c => `<div class="bi"><div class="ci" style="background:${c.c}22">${c.i}</div><input type="text" value="${esc(c.n)}" style="flex:1;width:auto;min-width:0;text-align:right;font-weight:700" onchange="renameCat('${c.id}',this.value)"><input type="number" inputmode="decimal" placeholder="0" value="${c.b || ''}" onchange="setB('${c.id}',this.value)"></div>`).join('');
   return `${mSel()}<div class="card"><h3>💰 راتب ${ml(mo)}</h3><input id="sal" type="number" inputmode="decimal" placeholder="اكتب الراتب" value="${S.sal[mo] != null ? S.sal[mo] : (s.sal || '')}" onchange="setSal(this.value)"><div class="sub" style="margin-top:6px">لو مغيّرتهوش الشهر الجاي، بيتكرر نفس الراتب.</div></div><div class="card"><h3>🎯 ميزانية كل بند (شهريًا)</h3>${rows}<div class="sub" style="margin-top:4px">المجموع: <b>${fmt(tb)} ج</b>${s.sal > 0 ? (free >= 0 ? ` — غير موزّع <b class="ok">${fmt(free)} ج</b>` : ` — أكتر من الراتب بـ <b class="bad">${fmt(-free)} ج</b>`) : ''}</div><button class="btn l" style="width:100%;margin-top:12px" onclick="addCat()">➕ بند جديد</button></div>`;
 }
 function setSal(v) { S.sal[mo] = num(v); touch(); save(); render() }
+function renameCat(id, v) { const n = (v || '').trim(), c = S.cats.find(x => x.id === id); if (!c) return; if (!n) { toast('اكتب اسم البند'); render(); return } c.n = n; touch(); save(); render(); toast('تم تغيير الاسم') }
 function setB(id, v) { cat(id).b = num(v); const c = S.cats.find(x => x.id === id); if (c) c.b = num(v); touch(); save(); render() }
 function addCat() {
   const n = (prompt('اسم البند الجديد') || '').trim(); if (!n) return;
   const cols = ['#0ea5e9', '#ef4444', '#14b8a6', '#a855f7', '#f97316'];
   S.cats.splice(S.cats.length - 1, 0, { id: 'c' + uid(), n: n, i: '📌', c: cols[S.cats.length % cols.length], b: 0 }); touch(); save(); render();
+}
+
+let xmo = null;
+function exportImg(k) {
+  k = k || xmo || mo; const s = stats(k), W = 800, P = 36, tx = s.tx.slice().sort((a, b) => a.date.localeCompare(b.date));
+  const cats = S.cats.filter(c => (s.by[c.id] || 0) > 0 || (+c.b || 0) > 0);
+  const H = 330 + cats.length * 78 + (tx.length ? 90 + tx.length * 46 : 0) + 70;
+  const cv = document.createElement('canvas'); cv.width = W; cv.height = H; const x = cv.getContext('2d');
+  const F = 'system-ui,-apple-system,"Segoe UI",Tahoma,Arial,sans-serif';
+  const T = (t, px, y, o) => { o = o || {}; x.font = (o.w || 400) + ' ' + px + 'px ' + F; x.fillStyle = o.c || '#14213d'; x.direction = 'rtl'; x.textAlign = o.a || 'right'; x.fillText(String(t), o.x == null ? W - P : o.x, y) };
+  const rr = (X, Y, w, h, r, f) => { x.beginPath(); x.roundRect ? x.roundRect(X, Y, w, h, r) : x.rect(X, Y, w, h); x.fillStyle = f; x.fill() };
+  x.fillStyle = '#f2f5fb'; x.fillRect(0, 0, W, H);
+  const g = x.createLinearGradient(0, 0, W, 260); g.addColorStop(0, '#0a3d91'); g.addColorStop(1, '#1565d8'); x.fillStyle = g; x.fillRect(0, 0, W, 250);
+  T('🏠 مصروف البيت', 34, 64, { c: '#fff', w: 800 }); T('تقرير ' + ml(k), 24, 104, { c: '#dbe6ff' });
+  T('المتبقي من الراتب', 22, 154, { c: '#dbe6ff' }); T(fmt(s.left) + ' ج', 56, 214, { c: s.left < 0 ? '#ffb4b4' : '#fff', w: 800 });
+  T('الراتب: ' + fmt(s.sal), 24, 160, { c: '#fff', x: P + 200, a: 'left' }); T('المصروف: ' + fmt(s.spent), 24, 204, { c: '#fff', x: P + 200, a: 'left' });
+  T('📂 حسب البند', 26, 300, { w: 800 });
+  let y = 320;
+  cats.forEach(c => {
+    const sp = s.by[c.id] || 0, b = +c.b || 0, p = b > 0 ? sp * 100 / b : (s.spent ? sp * 100 / s.spent : 0);
+    rr(P, y, W - 2 * P, 68, 14, '#fff'); T(c.i + ' ' + c.n, 24, y + 30, { w: 700, x: W - P - 16 });
+    T(fmt(sp) + (b > 0 ? ' / ' + fmt(b) : '') + ' ج', 22, y + 30, { x: P + 16, a: 'left', w: 700 });
+    rr(P + 16, y + 44, W - 2 * P - 32, 10, 5, '#e6ecf7'); rr(P + 16 + (W - 2 * P - 32) * (1 - Math.min(100, p) / 100), y + 44, (W - 2 * P - 32) * Math.min(100, p) / 100, 10, 5, b > 0 && sp > b ? '#d92d2d' : c.c);
+    y += 78;
+  });
+  if (tx.length) {
+    y += 20; T('🧾 المصروفات', 26, y, { w: 800 }); y += 20;
+    tx.forEach(t => { rr(P, y, W - 2 * P, 38, 10, '#fff'); T(cat(t.cat).i + ' ' + (t.note || cat(t.cat).n), 20, y + 26, { x: W - P - 14 }); T(fmt(t.amt) + ' ج', 20, y + 26, { x: P + 14, a: 'left', w: 700 }); T(t.date.slice(5), 16, y + 26, { x: P + 140, a: 'left', c: '#6b7794' }); y += 46 });
+  }
+  const a = document.createElement('a'); a.download = 'masroof-' + k + '.png';
+  cv.toBlob(b => { a.href = URL.createObjectURL(b); document.body.appendChild(a); a.click(); setTimeout(() => a.remove(), 500); toast('تم تحميل الصورة') });
 }
 function csv() {
   const rows = [['التاريخ', 'البند', 'البيان', 'المبلغ']].concat(S.tx.slice().sort((a, b) => a.date.localeCompare(b.date)).map(t => [t.date, cat(t.cat).n, t.note || '', t.amt]));
@@ -145,7 +177,7 @@ function csv() {
   const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = 'masroof-elbeit.csv'; document.body.appendChild(a); a.click(); setTimeout(() => a.remove(), 500);
 }
 function vSet() {
-  return `<div class="card"><b>🌗 المظهر</b><button class="btn l" style="width:100%;margin-top:10px" onclick="tgl()">تبديل فاتح / داكن</button></div><div class="card"><b>📤 تصدير</b><p class="sub" style="margin:6px 0 10px">كل المصروفات في ملف يفتح في Excel.</p><button class="btn l" style="width:100%" onclick="csv()">تحميل Excel (CSV)</button></div>${cloudCard()}`;
+  return `<div class="card"><b>🌗 المظهر</b><button class="btn l" style="width:100%;margin-top:10px" onclick="tgl()">تبديل فاتح / داكن</button></div><div class="card"><b>🖼️ تصدير صورة للشهر</b><select onchange="xmo=this.value" style="margin:10px 0;font-weight:700">${months().reverse().map(k => `<option value="${k}" ${k === (xmo || mo) ? 'selected' : ''}>${ml(k)}</option>`).join('')}</select><button class="btn l" style="width:100%" onclick="exportImg()">تحميل صورة التقرير</button></div><div class="card"><b>📤 تصدير</b><p class="sub" style="margin:6px 0 10px">كل المصروفات في ملف يفتح في Excel.</p><button class="btn l" style="width:100%" onclick="csv()">تحميل Excel (CSV)</button></div>${cloudCard()}`;
 }
 function sheet(h) { closeSheet(); const d = document.createElement('div'); d.className = 'md'; d.id = 'sh'; d.onclick = e => { if (e.target === d) closeSheet() }; d.innerHTML = `<div class="card">${h}</div>`; document.body.appendChild(d) }
 function closeSheet() { const d = $('#sh'); if (d) d.remove() }

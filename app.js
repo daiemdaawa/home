@@ -304,7 +304,7 @@ async function refreshFromCloud() {
 
 
 const IDB = { db: null };
-function openDB() { return new Promise(res => { try { const q = indexedDB.open('home_' + APP_ID, 1); q.onupgradeneeded = () => q.result.createObjectStore('kv'); q.onsuccess = () => { IDB.db = q.result; res() }; q.onerror = () => res(); q.onblocked = () => res() } catch (e) { res() } }) }
+function openDB() { return new Promise(res => { setTimeout(res, 1500); try { const q = indexedDB.open('home_' + APP_ID, 1); q.onupgradeneeded = () => q.result.createObjectStore('kv'); q.onsuccess = () => { IDB.db = q.result; res() }; q.onerror = () => res(); q.onblocked = () => res() } catch (e) { res() } }) }
 const idbGet = k => new Promise(res => { if (!IDB.db) return res(null); try { const r = IDB.db.transaction('kv').objectStore('kv').get(k); r.onsuccess = () => res(r.result || null); r.onerror = () => res(null) } catch (e) { res(null) } });
 const idbPut = (k, v) => new Promise(res => { if (!IDB.db) return res(false); try { const t = IDB.db.transaction('kv', 'readwrite'); t.objectStore('kv').put(JSON.parse(JSON.stringify(v)), k); t.oncomplete = () => res(true); t.onerror = () => res(false); t.onabort = () => res(false) } catch (e) { res(false) } });
 const stamp = d => d && d.tx ? Math.max(d.ts || 0, ...d.tx.map(t => +t.u || 0)) : -1;

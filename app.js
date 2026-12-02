@@ -362,5 +362,5 @@ function cloudCard() {
   render();
   syncBadge();
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refreshFromCloud() });
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => { });
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => { });
 })();

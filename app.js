@@ -187,7 +187,8 @@ const CFG = window.APP_CONFIG || {};
 const SB_URL = String(CFG.supabaseUrl || '').replace(/\/+$/, '');
 const SB_KEY = CFG.supabaseAnonKey || '';
 const APP_ID = CFG.app || 'app';
-const CLOUD = !!(SB_URL && SB_KEY);
+const CLOUD = false; /* local-only: no login, no sync */
+const MIG_OK = !!(SB_URL && SB_KEY);
 const LS_DOC = 'doc_' + APP_ID, LS_AUTH = 'auth_' + APP_ID, LS_SNAP = 'snap_' + APP_ID;
 let AUTH = null, REMOTE_TS = 0, SYNC_MSG = '', PUSH_T = null, PUSHING = false, DIRTY = false, NEEDS_ACCESS = false, MODE = 'in';
 
@@ -278,7 +279,7 @@ async function snapshotDaily() {
 }
 function syncBadge() {
   let b = document.getElementById('syncb');
-  const txt = !CLOUD ? '📴 نسخة محلية — البيانات على هذا الجهاز فقط' : (SYNC_MSG === 'err' || SYNC_MSG === 'auth' ? '⚠️ تعذر الحفظ في السحابة — تحقق من الاتصال' : (SYNC_MSG === 'off' ? '📴 بلا اتصال — سيتم الحفظ لاحقًا' : ''));
+  const txt = !CLOUD ? '' : (SYNC_MSG === 'err' || SYNC_MSG === 'auth' ? '⚠️ تعذر الحفظ في السحابة — تحقق من الاتصال' : (SYNC_MSG === 'off' ? '📴 بلا اتصال — سيتم الحفظ لاحقًا' : ''));
   if (!txt) { if (b) b.remove(); return }
   if (!b) { b = document.createElement('div'); b.id = 'syncb'; document.body.appendChild(b) }
   b.textContent = txt;
@@ -362,9 +363,42 @@ async function forgot() {
   try { await api('/auth/v1/recover', { method: 'POST', body: JSON.stringify({ email: em }) }); er.style.color = 'var(--gr)'; er.textContent = 'لو البريد مسجّل هتوصلك رسالة لتغيير كلمة المرور.' } catch (e) { er.textContent = 'تعذر الإرسال' }
 }
 function cloudCard() {
-  return `<div class="card"><b>☁️ البيانات والحساب</b><p style="color:var(--mut);font-size:15px;margin:6px 0 10px;line-height:1.6">${CLOUD
-    ? 'البيانات محفوظة في قاعدة بيانات على الإنترنت، وتفتحها من أي جهاز بعد تسجيل الدخول.' + (AUTH ? '<br>الحساب: ' + esc(AUTH.email) : '')
-    : 'نسخة محلية: البيانات على هذا الجهاز فقط. مشتركة بعد ربط قاعدة البيانات.'}</p>${CLOUD && AUTH ? '<button class="btn l" style="width:100%" onclick="signOut()">تسجيل الخروج</button>' : ''}</div>`;
+  return `<div class="card"><b>💾 نسخة احتياطية</b><p style="color:var(--mut);font-size:15px;margin:6px 0 10px;line-height:1.6">بياناتك محفوظة على هذا الجهاز فقط ومن غير إنترنت. احفظ نسخة في ملف عشان لو غيّرت الموبايل أو مسحت التطبيق.</p><button class="btn" style="width:100%" onclick="backupOut()">⬇️ حفظ نسخة احتياطية (ملف)</button><label class="btn l" style="width:100%;margin-top:10px;display:block;text-align:center;box-sizing:border-box">⬆️ استرجاع من ملف<input type="file" accept=".json,application/json" style="display:none" onchange="backupIn(this)"></label></div>`;
+}
+function backupOut() {
+  const d = { app: 'home', v: 1, exported_at: new Date().toISOString(), doc: S };
+  const b = new Blob([JSON.stringify(d)], { type: 'application/json' });
+  const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = 'masroof-elbeit-backup-' + today() + '.json';
+  document.body.appendChild(a); a.click(); setTimeout(() => a.remove(), 500); toast('تم حفظ النسخة (' + S.tx.length + ' مصروف)');
+}
+function backupIn(inp) {
+  const f = inp.files && inp.files[0]; if (!f) return;
+  const rd = new FileReader();
+  rd.onload = () => {
+    try {
+      const j = JSON.parse(rd.result), d = j.doc || j;
+      if (!d || !Array.isArray(d.tx)) throw 0;
+      if (!confirm('هتتضاف المصروفات اللي في الملف (' + d.tx.length + ') على بياناتك الحالية. تكمل؟')) return;
+      d.ts = Math.max(d.ts || 0, 1); mergeDoc(d); persist(); render(); toast('تم الاسترجاع');
+    } catch (e) { toast('الملف غير صالح') }
+    inp.value = '';
+  };
+  rd.readAsText(f);
+}
+let MIGRATING = false;
+async function migrateOnce() {
+  if (!MIG_OK || MIGRATING || jget('mig_' + APP_ID, 0)) return;
+  AUTH = jget(LS_AUTH, null);
+  if (!AUTH) { jset('mig_' + APP_ID, 1); return }
+  MIGRATING = true;
+  try {
+    if (!AUTH.exp || AUTH.exp < Date.now()) { const r = await authRefresh(); if (r === 'net') return; if (!r) { AUTH = null; jset(LS_AUTH, null); jset('mig_' + APP_ID, 1); return } }
+    const r = await api('/rest/v1/app_doc?app=eq.' + encodeURIComponent(APP_ID) + '&select=doc');
+    if (!r.ok) return;
+    const a = await r.json();
+    if (a && a.length && a[0].doc && a[0].doc.tx) { mergeDoc(a[0].doc); persist(); try { render() } catch (e) { } }
+    AUTH = null; jset(LS_AUTH, null); jset('mig_' + APP_ID, 1);
+  } catch (e) { } finally { MIGRATING = false }
 }
 
 (async () => {
@@ -378,10 +412,9 @@ function cloudCard() {
   await loadLocal();
   render();
   syncBadge();
-  window.addEventListener('online', () => { SYNC_MSG = ''; syncBadge(); if (CLOUD && AUTH) { syncCloud().then(() => pushDoc(true)) } });
-  window.addEventListener('offline', () => { SYNC_MSG = 'off'; syncBadge() });
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refreshFromCloud() });
-  setInterval(() => { if (DIRTY && navigator.onLine && CLOUD && AUTH) pushDoc(true) }, 60000);
+  window.addEventListener('online', () => { migrateOnce() });
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refreshFromCloud() });
+  migrateOnce();
   if (CLOUD && AUTH) {
     (async () => {
       const ok = await authReady();

@@ -263,7 +263,7 @@ async function pushDoc(retry) {
     try { const rd = await pullDoc(); if (rd) mergeDoc(rd) } catch (e) { }
     persist();
     const r = await api('/rest/v1/app_doc?on_conflict=app', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates,return=minimal' }, body: JSON.stringify([{ app: APP_ID, doc: S, updated_at: new Date().toISOString() }]) });
-    if (r.ok) { SYNC_MSG = 'ok'; REMOTE_TS = Date.now(); snapshotDaily() }
+    if (r.ok) { SYNC_MSG = 'ok'; REMOTE_TS = Date.now(); snapshotDaily(); setTimeout(syncBadge, 4200) }
     else { DIRTY = true; SYNC_MSG = (r.status === 401 || r.status === 403) ? 'auth' : 'err' }
   } catch (e) { DIRTY = true; SYNC_MSG = 'off' }
   PUSHING = false;
@@ -278,7 +278,7 @@ async function snapshotDaily() {
 }
 function syncBadge() {
   let b = document.getElementById('syncb');
-  const txt = !CLOUD ? '📴 نسخة محلية — البيانات على هذا الجهاز فقط' : (SYNC_MSG === 'err' || SYNC_MSG === 'auth' ? '⚠️ تعذر الحفظ في السحابة — تحقق من الاتصال' : (SYNC_MSG === 'off' ? '📴 بلا اتصال — سيتم الحفظ لاحقًا' : ''));
+  const txt = !CLOUD ? '📴 نسخة محلية — البيانات على هذا الجهاز فقط' : (DIRTY || PUSHING ? '⏳ جاري الحفظ في السحابة…' : SYNC_MSG === 'ok' && Date.now() - REMOTE_TS < 4000 ? '✅ اتحفظ في السحابة' : SYNC_MSG === 'err' || SYNC_MSG === 'auth' ? '⚠️ تعذر الحفظ في السحابة — تحقق من الاتصال' : (SYNC_MSG === 'off' ? '📴 بلا اتصال — سيتم الحفظ لاحقًا' : ''));
   if (!txt) { if (b) b.remove(); return }
   if (!b) { b = document.createElement('div'); b.id = 'syncb'; document.body.appendChild(b) }
   b.textContent = txt;
@@ -319,13 +319,13 @@ async function loadLocal() {
 async function syncCloud() {
   if (!CLOUD || !AUTH) return;
   const ok = await checkAccess();
-  if (ok) { const d = await pullDoc(); if (d && d.tx) { const before = JSON.stringify(S); mergeDoc(d); persist(); if (JSON.stringify(S) !== before) { try { render() } catch (e) { } } if (DIRTY) pushDoc(true) } else if (REMOTE_TS === 0 || DIRTY) setTimeout(() => pushDoc(true), 1500) }
+  if (ok) { const d = await pullDoc(); if (d && d.tx) { const before = JSON.stringify(S); mergeDoc(d); persist(); if (JSON.stringify(S) !== before) { try { render() } catch (e) { } } const rid = new Set((d.tx || []).map(t => t.id)); if (DIRTY || S.tx.some(t => !rid.has(t.id))) pushDoc(true) } else if (REMOTE_TS === 0 || DIRTY) setTimeout(() => pushDoc(true), 1500) }
 }
 async function load() { await loadLocal(); await syncCloud() }
 function save() {
   persist();
   if (!CLOUD || !AUTH) return;
-  DIRTY = true; clearTimeout(PUSH_T); PUSH_T = setTimeout(() => pushDoc(true), 700);
+  DIRTY = true; syncBadge(); clearTimeout(PUSH_T); PUSH_T = setTimeout(() => pushDoc(true), 700);
 }
 
 function lg() {
@@ -400,7 +400,8 @@ function backupIn(inp) {
   syncBadge();
   window.addEventListener('online', () => { SYNC_MSG = ''; syncBadge(); if (CLOUD && AUTH) { syncCloud().then(() => pushDoc(true)) } });
   window.addEventListener('offline', () => { SYNC_MSG = 'off'; syncBadge() });
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refreshFromCloud() });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { refreshFromCloud(); if (CLOUD && AUTH) syncCloud() } else { persist(); if (DIRTY && CLOUD && AUTH) { clearTimeout(PUSH_T); pushDoc(true) } } });
+  window.addEventListener('pagehide', () => { persist(); if (DIRTY && CLOUD && AUTH) { clearTimeout(PUSH_T); pushDoc(false) } });
   setInterval(() => { if (DIRTY && navigator.onLine && CLOUD && AUTH) pushDoc(true) }, 60000);
   if (CLOUD && AUTH) {
     (async () => {
